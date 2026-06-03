@@ -38,6 +38,8 @@ fn sample_conversation() -> Conversation {
                 ),
                 reply_to_guid: None,
                 reactions: vec![],
+                image_attachment_count: 0,
+                other_attachment_count: 0,
             },
             RenderedMessage {
                 guid: "msg-002".to_string(),
@@ -49,6 +51,8 @@ fn sample_conversation() -> Conversation {
                     reactor: "Sam".to_string(),
                     emoji: "👍".to_string(),
                 }],
+                image_attachment_count: 0,
+                other_attachment_count: 0,
             },
             RenderedMessage {
                 guid: "msg-003".to_string(),
@@ -57,6 +61,8 @@ fn sample_conversation() -> Conversation {
                 text: MessageText::Text("Perfect, thanks.".to_string()),
                 reply_to_guid: Some("msg-002".to_string()),
                 reactions: vec![],
+                image_attachment_count: 0,
+                other_attachment_count: 0,
             },
             RenderedMessage {
                 guid: "msg-004".to_string(),
@@ -65,6 +71,8 @@ fn sample_conversation() -> Conversation {
                 text: MessageText::Unsent,
                 reply_to_guid: None,
                 reactions: vec![],
+                image_attachment_count: 0,
+                other_attachment_count: 0,
             },
             // A message in a different month
             RenderedMessage {
@@ -74,6 +82,8 @@ fn sample_conversation() -> Conversation {
                 text: MessageText::Text("Hello September".to_string()),
                 reply_to_guid: None,
                 reactions: vec![],
+                image_attachment_count: 0,
+                other_attachment_count: 0,
             },
         ],
     }
@@ -117,8 +127,8 @@ fn exports_monthly_files() {
         aug_content.contains("Sam: Can you review the draft spreadsheet by 3pm?")
     );
 
-    // Reaction
-    assert!(aug_content.contains("👍 Sam"));
+    // Reaction (tapback) on the line below the message, like reply previews
+    assert!(aug_content.contains("↳ react: Sam 👍"));
 
     // Reply
     assert!(aug_content.contains("↳ re: \"Yes — I'll send notes before then.\""));

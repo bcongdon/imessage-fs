@@ -6,6 +6,7 @@ use chrono::NaiveDate;
 use imessage_database::{
     error::table::TableError,
     tables::{
+        attachment::{Attachment, MediaType},
         chat::Chat,
         chat_handle::ChatToHandle,
         handle::Handle,
@@ -83,10 +84,12 @@ impl Store {
                 .filter_map(|hid| handle_map.get(hid).cloned())
                 .collect();
 
+            let is_direct = !chat.chat_identifier.starts_with("chat");
             let spec = config.match_chat(
                 &chat.chat_identifier,
                 chat.display_name(),
                 &participant_handles,
+                is_direct,
             );
 
             if let Some(spec) = spec {
@@ -125,6 +128,8 @@ impl Store {
             sender_handle: String,
             text: MessageText,
             reply_to_guid: Option<String>,
+            image_attachment_count: u32,
+            other_attachment_count: u32,
         }
 
         let mut chat_msgs: HashMap<i32, Vec<RawMsg>> = HashMap::new();
@@ -221,6 +226,8 @@ impl Store {
                 }
             };
 
+            let (image_attachment_count, other_attachment_count) = attachment_counts(&db, &msg);
+
             let reply_to_guid = msg.thread_originator_guid.clone();
 
             chat_msgs.entry(chat_id).or_default().push(RawMsg {
@@ -229,6 +236,8 @@ impl Store {
                 sender_handle,
                 text,
                 reply_to_guid,
+                image_attachment_count,
+                other_attachment_count,
             });
 
             Ok(())
@@ -316,6 +325,8 @@ impl Store {
                         text: raw.text,
                         reply_to_guid,
                         reactions,
+                        image_attachment_count: raw.image_attachment_count,
+                        other_attachment_count: raw.other_attachment_count,
                     }
                 })
                 .collect();
@@ -330,6 +341,29 @@ impl Store {
         }
 
         Ok((conversations, guid_text))
+    }
+}
+
+/// Classify attachments by MIME (`image/*` vs everything else). Used only for export hints.
+fn attachment_counts(db: &rusqlite::Connection, msg: &Message) -> (u32, u32) {
+    if msg.num_attachments <= 0 {
+        return (0, 0);
+    }
+    let Ok(list) = Attachment::from_message(db, msg) else {
+        return (0, msg.num_attachments as u32);
+    };
+    let mut images = 0u32;
+    let mut others = 0u32;
+    for a in list {
+        match a.mime_type() {
+            MediaType::Image(_) => images += 1,
+            _ => others += 1,
+        }
+    }
+    if images == 0 && others == 0 {
+        (0, msg.num_attachments as u32)
+    } else {
+        (images, others)
     }
 }
 

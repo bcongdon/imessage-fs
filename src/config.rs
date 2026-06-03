@@ -48,15 +48,18 @@ impl Config {
     }
 
     /// Return the ConversationSpec that matches this chat, if any.
+    /// `is_direct` should be true for 1:1 DMs (chat.style == 45); false for groups.
     pub fn match_chat(
         &self,
         chat_identifier: &str,
         display_name: Option<&str>,
         participant_handles: &[String],
+        is_direct: bool,
     ) -> Option<&ConversationSpec> {
         for spec in &self.conversations {
-            // Handle-based match (DM / any participant in the allowlist)
-            if !spec.handles.is_empty() {
+            // Handle-based match only applies to 1:1 DMs — group chats that happen to
+            // include an allowlisted contact must not be absorbed into that DM spec.
+            if is_direct && !spec.handles.is_empty() {
                 for handle in participant_handles {
                     if spec
                         .handles

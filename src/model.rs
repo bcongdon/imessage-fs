@@ -46,6 +46,10 @@ pub struct RenderedMessage {
     pub reply_to_guid: Option<String>,
     /// Reactions attached to this message (collected in second pass).
     pub reactions: Vec<Reaction>,
+    /// Attachments with `image/*` MIME type (not exported, but noted inline in markdown).
+    pub image_attachment_count: u32,
+    /// Non-image attachments (video, audio, files, unknown MIME, …).
+    pub other_attachment_count: u32,
 }
 
 #[derive(Debug)]

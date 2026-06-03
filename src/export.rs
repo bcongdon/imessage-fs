@@ -6,7 +6,40 @@ use anyhow::{Context, Result};
 use serde::Serialize;
 use tempfile::TempDir;
 
-use crate::model::{Conversation, ConversationKind, MessageText, RenderedMessage};
+use crate::model::{Conversation, ConversationKind, MessageText, Reaction, RenderedMessage};
+
+/// Maximum characters shown in `↳ re: "…"` so reply context fits a single readable line.
+const REPLY_SNIPPET_DISPLAY_MAX: usize = 60;
+
+fn truncate_reply_snippet_for_display(snippet: &str) -> String {
+    let len = snippet.chars().count();
+    if len <= REPLY_SNIPPET_DISPLAY_MAX {
+        snippet.to_string()
+    } else {
+        let mut s: String = snippet.chars().take(REPLY_SNIPPET_DISPLAY_MAX).collect();
+        s.push('…');
+        s
+    }
+}
+
+/// Bracketed hints such as `[image]` or `[2 images, attachment]` (media files are not exported).
+fn format_attachment_inline_note(images: u32, other: u32) -> Option<String> {
+    if images == 0 && other == 0 {
+        return None;
+    }
+    let mut parts: Vec<String> = Vec::new();
+    match images {
+        0 => {}
+        1 => parts.push("image".to_string()),
+        n => parts.push(format!("{n} images")),
+    }
+    match other {
+        0 => {}
+        1 => parts.push("attachment".to_string()),
+        n => parts.push(format!("{n} attachments")),
+    }
+    Some(format!("[{}]", parts.join(", ")))
+}
 
 pub struct Exporter {
     output_root: PathBuf,
@@ -155,33 +188,64 @@ fn render_monthly_file(
     Ok(out)
 }
 
+/// One `↳ react:` line per distinct emoji; reactors who used the same emoji are comma-separated.
+fn render_reaction_sublines(reactions: &[Reaction]) -> String {
+    use std::collections::HashMap;
+
+    let mut emoji_order: Vec<String> = Vec::new();
+    let mut by_emoji: HashMap<String, Vec<String>> = HashMap::new();
+
+    for r in reactions {
+        if let Some(names) = by_emoji.get_mut(&r.emoji) {
+            names.push(r.reactor.clone());
+        } else {
+            emoji_order.push(r.emoji.clone());
+            by_emoji.insert(r.emoji.clone(), vec![r.reactor.clone()]);
+        }
+    }
+
+    let mut out = String::new();
+    for emoji in emoji_order {
+        let names = by_emoji[&emoji].join(", ");
+        out.push_str(&format!("  ↳ react: {names} {emoji}\n"));
+    }
+    out
+}
+
 fn render_message(msg: &RenderedMessage, guid_text: &HashMap<String, String>) -> String {
     let time = msg.timestamp.format("%H:%M").to_string();
 
-    let text_str = match &msg.text {
-        MessageText::Text(t) => t.as_str(),
-        MessageText::Unsent => "[unsent]",
-        MessageText::Attachment => "[attachment]",
-        MessageText::Empty => "",
+    let attachment_note =
+        format_attachment_inline_note(msg.image_attachment_count, msg.other_attachment_count);
+
+    let body = match &msg.text {
+        MessageText::Text(t) => {
+            let mut s = t.clone();
+            if let Some(ref note) = attachment_note {
+                if !s.is_empty() {
+                    s.push(' ');
+                }
+                s.push_str(note);
+            }
+            s
+        }
+        MessageText::Unsent => {
+            let mut s = "[unsent]".to_string();
+            if let Some(ref note) = attachment_note {
+                s.push(' ');
+                s.push_str(note);
+            }
+            s
+        }
+        MessageText::Attachment => attachment_note.unwrap_or_else(|| "[attachment]".to_string()),
+        MessageText::Empty => attachment_note.unwrap_or_default(),
     };
 
     // First line
-    let mut line = format!("[{time}] {}: {}", msg.sender, text_str);
+    let mut line = format!("[{time}] {}: {}\n", msg.sender, body);
 
-    // Edited marker
-    // (We'd need to track this separately; omit for now since we don't carry the flag)
-
-    // Reactions
-    if !msg.reactions.is_empty() {
-        let reaction_str: Vec<String> = msg
-            .reactions
-            .iter()
-            .map(|r| format!("{} {}", r.emoji, r.reactor))
-            .collect();
-        line.push_str(&format!(" — {}", reaction_str.join(", ")));
-    }
-
-    line.push('\n');
+    // Tapbacks / reactions (same indent style as reply preview)
+    line.push_str(&render_reaction_sublines(&msg.reactions));
 
     // Reply reference
     if let Some(ref reply_guid) = msg.reply_to_guid {
@@ -189,6 +253,7 @@ fn render_message(msg: &RenderedMessage, guid_text: &HashMap<String, String>) ->
             .get(reply_guid)
             .map(|s| s.as_str())
             .unwrap_or("…");
+        let snippet = truncate_reply_snippet_for_display(snippet);
         line.push_str(&format!("  ↳ re: \"{snippet}\"\n"));
     }
 
@@ -275,7 +340,133 @@ struct ParticipantFm {
 
 #[cfg(test)]
 mod tests {
-    use super::slugify;
+    use std::collections::HashMap;
+
+    use chrono::Local;
+
+    use super::{
+        format_attachment_inline_note, render_message, slugify,
+        truncate_reply_snippet_for_display, REPLY_SNIPPET_DISPLAY_MAX,
+    };
+    use crate::model::{MessageText, Reaction, RenderedMessage};
+
+    #[test]
+    fn format_attachment_notes() {
+        assert_eq!(
+            format_attachment_inline_note(1, 0).as_deref(),
+            Some("[image]")
+        );
+        assert_eq!(
+            format_attachment_inline_note(2, 0).as_deref(),
+            Some("[2 images]")
+        );
+        assert_eq!(
+            format_attachment_inline_note(0, 1).as_deref(),
+            Some("[attachment]")
+        );
+        assert_eq!(
+            format_attachment_inline_note(0, 3).as_deref(),
+            Some("[3 attachments]")
+        );
+        assert_eq!(
+            format_attachment_inline_note(1, 1).as_deref(),
+            Some("[image, attachment]")
+        );
+        assert_eq!(format_attachment_inline_note(0, 0), None);
+    }
+
+    #[test]
+    fn render_consolidates_same_emoji_reactions() {
+        let msg = RenderedMessage {
+            guid: "g".into(),
+            timestamp: Local::now(),
+            sender: "Alex".into(),
+            text: MessageText::Text("Hi.".into()),
+            reply_to_guid: None,
+            reactions: vec![
+                Reaction {
+                    reactor: "Sam".into(),
+                    emoji: "❤️".into(),
+                },
+                Reaction {
+                    reactor: "Riley".into(),
+                    emoji: "❤️".into(),
+                },
+            ],
+            image_attachment_count: 0,
+            other_attachment_count: 0,
+        };
+        let out = render_message(&msg, &HashMap::new());
+        assert!(
+            out.contains("  ↳ react: Sam, Riley ❤️\n"),
+            "expected consolidated line: {out:?}"
+        );
+        assert_eq!(
+            out.matches("↳ react:").count(),
+            1,
+            "expected single react line: {out:?}"
+        );
+    }
+
+    #[test]
+    fn render_reactions_on_indented_lines() {
+        let msg = RenderedMessage {
+            guid: "g".into(),
+            timestamp: Local::now(),
+            sender: "Alex".into(),
+            text: MessageText::Text("Sounds good.".into()),
+            reply_to_guid: None,
+            reactions: vec![
+                Reaction {
+                    reactor: "Sam".into(),
+                    emoji: "👍".into(),
+                },
+                Reaction {
+                    reactor: "Riley".into(),
+                    emoji: "❤️".into(),
+                },
+            ],
+            image_attachment_count: 0,
+            other_attachment_count: 0,
+        };
+        let out = render_message(&msg, &HashMap::new());
+        assert!(
+            out.contains("  ↳ react: Sam 👍\n"),
+            "expected indented react line: {out:?}"
+        );
+        assert!(out.contains("  ↳ react: Riley ❤️\n"));
+        assert!(!out.contains(" — "), "reactions should not be inline: {out:?}");
+    }
+
+    #[test]
+    fn render_appends_image_hint_after_text() {
+        let msg = RenderedMessage {
+            guid: "g".into(),
+            timestamp: Local::now(),
+            sender: "Sam".into(),
+            text: MessageText::Text("see this".into()),
+            reply_to_guid: None,
+            reactions: vec![],
+            image_attachment_count: 1,
+            other_attachment_count: 0,
+        };
+        let out = render_message(&msg, &HashMap::new());
+        assert!(out.contains("Sam: see this [image]"), "{out}");
+    }
+
+    #[test]
+    fn truncates_long_reply_snippets() {
+        let long = "a".repeat(REPLY_SNIPPET_DISPLAY_MAX + 40);
+        let out = truncate_reply_snippet_for_display(&long);
+        assert_eq!(out.chars().count(), REPLY_SNIPPET_DISPLAY_MAX + 1);
+        assert!(out.ends_with('…'));
+        assert!(out.starts_with(&"a".repeat(REPLY_SNIPPET_DISPLAY_MAX)));
+
+        assert_eq!(
+            truncate_reply_snippet_for_display("short"),
+            "short"
+        );
+    }
 
     #[test]
     fn slugifies_names() {
