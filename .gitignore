@@ -1,0 +1,38 @@
+/target
+
+# Local allowlist — copy imessage-fs.toml.example and customize (never commit real handles).
+/imessage-fs.toml
+*.local.toml
+
+# SQLite databases (iMessage, WAL, exports, copies)
+**/*.db
+**/*.db-shm
+**/*.db-wal
+
+# macOS AddressBook copies (personal contacts)
+**/*.abcddb
+
+# Secrets and env
+.env
+.env.*
+!.env.example
+
+# Keys / tokens (defensive)
+*.pem
+*.p12
+*.key
+id_rsa
+id_ed25519
+
+# Typical export output (message dumps)
+/conversations/
+/export/
+/imessage-out/
+/out/
+
+# OS / editor
+.DS_Store
+*.swp
+.idea/
+.vscode/
+*.log

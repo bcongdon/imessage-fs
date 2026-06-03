@@ -1,0 +1,18 @@
+# imessage-fs allowlist configuration
+# Only conversations listed here will be exported.
+#
+# Quick start: copy this file to imessage-fs.toml (gitignored) and edit.
+# Discover chats: `imessage-fs list` (see `imessage-fs list --help`; use `--format toml` for copy-paste snippets).
+
+me = "Alex"
+
+# Example 1:1 conversation — replace with fictional/example handles only in docs;
+# use real identifiers only in your local imessage-fs.toml (never committed).
+# [[conversation]]
+# name = "Sam"
+# handles = ["+15555550100", "sam@example.com"]
+
+# Example group conversation
+# [[conversation]]
+# name = "Book Club"
+# chat_identifiers = ["chat123456789"]
