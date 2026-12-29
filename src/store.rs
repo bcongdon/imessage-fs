@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, btree_map::Entry};
 use std::path::Path;
 
 use anyhow::{Context, Result};
@@ -19,6 +19,7 @@ use imessage_database::{
 
 use crate::{
     config::{Config, ConversationSpec},
+    export::slugify,
     model::{Conversation, ConversationKind, MessageText, Participant, Reaction, RenderedMessage},
     names::NameResolver,
 };
@@ -248,6 +249,10 @@ impl Store {
         // Second pass: build Conversation structs
         let mut conversations = Vec::new();
 
+        // Fixed chat order, so repeated exports of the same data are identical.
+        let mut allowed: Vec<_> = allowed.into_iter().collect();
+        allowed.sort_by_key(|(chat_id, _)| *chat_id);
+
         for (chat_id, (spec, participant_handles, conv_name, kind, service)) in &allowed {
             let mut msgs = chat_msgs.remove(chat_id).unwrap_or_default();
             msgs.sort_by_key(|m| m.timestamp);
@@ -336,8 +341,52 @@ impl Store {
             });
         }
 
-        Ok((conversations, guid_text))
+        Ok((merge_by_output_dir(conversations), guid_text))
     }
+}
+
+/// Combine conversations that export to the same directory. One allowlist entry can match
+/// several chats (a phone-number and an email thread with the same person, or several
+/// `chat_identifiers`), and the exporter writes one file per directory and month, so left
+/// separate, each chat would overwrite the previous one's messages.
+fn merge_by_output_dir(conversations: Vec<Conversation>) -> Vec<Conversation> {
+    let mut merged: BTreeMap<String, Conversation> = BTreeMap::new();
+
+    for conv in conversations {
+        match merged.entry(slugify(&conv.name)) {
+            Entry::Vacant(slot) => {
+                slot.insert(conv);
+            }
+            Entry::Occupied(mut slot) => {
+                let target = slot.get_mut();
+                if conv.kind == ConversationKind::Group {
+                    target.kind = ConversationKind::Group;
+                }
+                if !target.service.split(", ").any(|s| s == conv.service) {
+                    target.service = format!("{}, {}", target.service, conv.service);
+                }
+                // "me" is last in each list; keep it last in the combined one.
+                let me = target.participants.pop();
+                for p in conv.participants {
+                    if p.handle != "me" && !target.participants.iter().any(|t| t.handle == p.handle)
+                    {
+                        target.participants.push(p);
+                    }
+                }
+                target.participants.extend(me);
+                target.messages.extend(conv.messages);
+            }
+        }
+    }
+
+    let mut out: Vec<Conversation> = merged.into_values().collect();
+    for conv in &mut out {
+        // Messages can link one message to more than one chat.
+        let mut seen = HashSet::new();
+        conv.messages.retain(|m| seen.insert(m.guid.clone()));
+        conv.messages.sort_by_key(|m| m.timestamp);
+    }
+    out
 }
 
 /// Load `chat.ROWID -> chat.style` from `chat.db` (45 = 1:1 DM, 43 = group).
