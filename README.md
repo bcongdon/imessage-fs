@@ -1,4 +1,10 @@
-# imessage-fs
+<p align="center">
+  <img src="docs/drawer.webp" width="160" alt="A file drawer with a speech bubble filed among the cards">
+</p>
+
+<h1 align="center">imessage-fs</h1>
+
+<p align="center"><b>iMessage as a folder of Markdown.</b></p>
 
 A local Rust CLI that exports **allowlisted** macOS iMessage and SMS conversations into monthly Markdown files with YAML frontmatter.
 
