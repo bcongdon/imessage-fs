@@ -8,15 +8,16 @@ use imessage_database::{
         chat::Chat,
         chat_handle::ChatToHandle,
         handle::Handle,
-        table::{get_connection, Cacheable, CHAT_MESSAGE_JOIN, MESSAGE},
+        table::{CHAT_MESSAGE_JOIN, Cacheable, MESSAGE, get_connection},
     },
-    util::dates::{get_local_time, get_offset, TIMESTAMP_FACTOR},
+    util::dates::{TIMESTAMP_FACTOR, get_local_time, get_offset},
 };
 use rusqlite::params;
 use serde::Serialize;
 
 use crate::cli::{ListArgs, ListFormat, ListScope};
 use crate::names::NameResolver;
+use crate::store::{is_direct_chat, load_chat_styles};
 
 #[derive(Debug, Serialize)]
 struct ListJsonRow {
@@ -73,14 +74,17 @@ pub fn run_list(args: ListArgs) -> Result<()> {
         rows.truncate(limit as usize);
     }
 
-    let handle_map: HashMap<i32, String> =
-        Handle::cache(&conn).map_err(table_err).context("cache handles")?;
+    let handle_map: HashMap<i32, String> = Handle::cache(&conn)
+        .map_err(table_err)
+        .context("cache handles")?;
     let chat_handle_map: std::collections::HashMap<i32, std::collections::BTreeSet<i32>> =
         ChatToHandle::cache(&conn)
             .map_err(table_err)
             .context("cache chat_handle_join")?;
-    let chat_map: HashMap<i32, Chat> =
-        Chat::cache(&conn).map_err(table_err).context("cache chats")?;
+    let chat_map: HashMap<i32, Chat> = Chat::cache(&conn)
+        .map_err(table_err)
+        .context("cache chats")?;
+    let chat_styles = load_chat_styles(&conn);
 
     let empty = HashMap::new();
     let names = NameResolver::build(args.address_book.as_deref(), &empty);
@@ -99,10 +103,15 @@ pub fn run_list(args: ListArgs) -> Result<()> {
             .filter_map(|hid| handle_map.get(hid).cloned())
             .collect();
 
-        let kind = if chat.chat_identifier.starts_with("chat") {
-            "group"
-        } else {
+        let kind = if is_direct_chat(
+            chat_id,
+            &chat.chat_identifier,
+            &participant_handles,
+            &chat_styles,
+        ) {
             "direct"
+        } else {
+            "group"
         };
 
         let last_local = get_local_time(max_date_raw, offset)
@@ -218,9 +227,7 @@ fn query_last_activity(
     let mut stmt = conn.prepare(&sql)?;
     let mapped = stmt.query_map(
         params![since_raw, active_cutoff_raw, limit],
-        |row| -> rusqlite::Result<(i32, i64)> {
-            Ok((row.get(0)?, row.get(1)?))
-        },
+        |row| -> rusqlite::Result<(i32, i64)> { Ok((row.get(0)?, row.get(1)?)) },
     )?;
 
     let mut v = Vec::new();
@@ -241,12 +248,7 @@ fn print_table(rows: &[EnrichedRow]) {
         let id_short: String = r.chat_identifier.chars().take(36).collect();
         println!(
             "{:<6} {:<8} {:<36} {:<20} {:<24} {}",
-            r.chat_id,
-            r.kind,
-            id_short,
-            dn_short,
-            r.last_message_local,
-            r.suggested_name
+            r.chat_id, r.kind, id_short, dn_short, r.last_message_local, r.suggested_name
         );
     }
 }

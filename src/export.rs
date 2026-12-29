@@ -3,9 +3,11 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use chrono::{DateTime, Local};
 use serde::Serialize;
 use tempfile::TempDir;
 
+use crate::file_times::set_first_last_times;
 use crate::model::{Conversation, ConversationKind, MessageText, Reaction, RenderedMessage};
 
 /// Maximum characters shown in `↳ re: "…"` so reply context fits a single readable line.
@@ -56,14 +58,25 @@ impl Exporter {
         guid_text: &HashMap<String, String>,
     ) -> Result<()> {
         let staging = self.make_staging_dir()?;
+        let root = staging.path();
+        let mut time_updates: Vec<(PathBuf, DateTime<Local>, DateTime<Local>)> = Vec::new();
 
         for conv in conversations {
-            export_conversation(staging.path(), conv, guid_text)?;
+            export_conversation(root, conv, guid_text, &mut time_updates)?;
         }
 
-        write_readme(staging.path(), conversations)?;
+        write_readme(root, conversations, &mut time_updates)?;
 
-        replace_directory(staging, &self.output_root)
+        replace_directory(staging, &self.output_root)?;
+
+        for (rel, first, last) in time_updates {
+            let path = self.output_root.join(rel);
+            set_first_last_times(&path, first, last).with_context(|| {
+                format!("failed to set message timestamps on {}", path.display())
+            })?;
+        }
+
+        Ok(())
     }
 
     fn make_staging_dir(&self) -> Result<TempDir> {
@@ -88,10 +101,9 @@ fn export_conversation(
     root: &Path,
     conv: &Conversation,
     guid_text: &HashMap<String, String>,
+    time_updates: &mut Vec<(PathBuf, DateTime<Local>, DateTime<Local>)>,
 ) -> Result<()> {
-    let conv_dir = root
-        .join("conversations")
-        .join(slugify(&conv.name));
+    let conv_dir = root.join("conversations").join(slugify(&conv.name));
 
     // Group messages by YYYY-MM
     let mut by_month: HashMap<String, Vec<&RenderedMessage>> = HashMap::new();
@@ -114,11 +126,55 @@ fn export_conversation(
         let msgs = &by_month[month_key];
         let content = render_monthly_file(conv, month_key, msgs, guid_text)?;
         let dest = conv_dir.join(format!("{month_key}.md"));
-        fs::write(&dest, content)
-            .with_context(|| format!("failed to write {}", dest.display()))?;
+        let rel = PathBuf::from("conversations")
+            .join(slugify(&conv.name))
+            .join(format!("{month_key}.md"));
+        fs::write(&dest, content).with_context(|| format!("failed to write {}", dest.display()))?;
+        if let Some((first, last)) = message_timestamp_bounds(msgs.as_slice()) {
+            time_updates.push((rel, first, last));
+        }
     }
 
     Ok(())
+}
+
+/// Min/max message time in `msgs` (not assumed sorted).
+fn message_timestamp_bounds(
+    msgs: &[&RenderedMessage],
+) -> Option<(DateTime<Local>, DateTime<Local>)> {
+    let mut it = msgs.iter().map(|m| m.timestamp);
+    let first = it.next()?;
+    let mut min_ts = first;
+    let mut max_ts = first;
+    for t in it {
+        if t < min_ts {
+            min_ts = t;
+        }
+        if t > max_ts {
+            max_ts = t;
+        }
+    }
+    Some((min_ts, max_ts))
+}
+
+fn all_conversations_message_timestamp_bounds(
+    conversations: &[Conversation],
+) -> Option<(DateTime<Local>, DateTime<Local>)> {
+    let mut it = conversations
+        .iter()
+        .flat_map(|c| c.messages.iter().map(|m| m.timestamp));
+    let first = it.next()?;
+    let mut min_ts = first;
+    let mut max_ts = first;
+    for t in it {
+        if t < min_ts {
+            min_ts = t;
+        }
+        if t > max_ts {
+            max_ts = t;
+        }
+    }
+    Some((min_ts, max_ts))
 }
 
 fn render_monthly_file(
@@ -174,10 +230,7 @@ fn render_monthly_file(
             if !current_day.is_empty() {
                 out.push('\n');
             }
-            let weekday = msg
-                .timestamp
-                .format("%a")
-                .to_string();
+            let weekday = msg.timestamp.format("%a").to_string();
             out.push_str(&format!("## {day} ({weekday})\n\n"));
             current_day = day;
         }
@@ -249,10 +302,7 @@ fn render_message(msg: &RenderedMessage, guid_text: &HashMap<String, String>) ->
 
     // Reply reference
     if let Some(ref reply_guid) = msg.reply_to_guid {
-        let snippet = guid_text
-            .get(reply_guid)
-            .map(|s| s.as_str())
-            .unwrap_or("…");
+        let snippet = guid_text.get(reply_guid).map(|s| s.as_str()).unwrap_or("…");
         let snippet = truncate_reply_snippet_for_display(snippet);
         line.push_str(&format!("  ↳ re: \"{snippet}\"\n"));
     }
@@ -260,7 +310,11 @@ fn render_message(msg: &RenderedMessage, guid_text: &HashMap<String, String>) ->
     line
 }
 
-fn write_readme(root: &Path, conversations: &[Conversation]) -> Result<()> {
+fn write_readme(
+    root: &Path,
+    conversations: &[Conversation],
+    time_updates: &mut Vec<(PathBuf, DateTime<Local>, DateTime<Local>)>,
+) -> Result<()> {
     let mut lines = vec![
         "# iMessage Export".to_string(),
         String::new(),
@@ -280,8 +334,12 @@ fn write_readme(root: &Path, conversations: &[Conversation]) -> Result<()> {
 
     lines.push(String::new());
 
-    fs::write(root.join("README.md"), lines.join("\n"))
-        .context("failed to write README.md")?;
+    let readme_path = root.join("README.md");
+    fs::write(&readme_path, lines.join("\n")).context("failed to write README.md")?;
+
+    if let Some((first, last)) = all_conversations_message_timestamp_bounds(conversations) {
+        time_updates.push((PathBuf::from("README.md"), first, last));
+    }
 
     Ok(())
 }
@@ -345,8 +403,8 @@ mod tests {
     use chrono::Local;
 
     use super::{
-        format_attachment_inline_note, render_message, slugify,
-        truncate_reply_snippet_for_display, REPLY_SNIPPET_DISPLAY_MAX,
+        REPLY_SNIPPET_DISPLAY_MAX, format_attachment_inline_note, render_message, slugify,
+        truncate_reply_snippet_for_display,
     };
     use crate::model::{MessageText, Reaction, RenderedMessage};
 
@@ -435,7 +493,10 @@ mod tests {
             "expected indented react line: {out:?}"
         );
         assert!(out.contains("  ↳ react: Riley ❤️\n"));
-        assert!(!out.contains(" — "), "reactions should not be inline: {out:?}");
+        assert!(
+            !out.contains(" — "),
+            "reactions should not be inline: {out:?}"
+        );
     }
 
     #[test]
@@ -462,10 +523,7 @@ mod tests {
         assert!(out.ends_with('…'));
         assert!(out.starts_with(&"a".repeat(REPLY_SNIPPET_DISPLAY_MAX)));
 
-        assert_eq!(
-            truncate_reply_snippet_for_display("short"),
-            "short"
-        );
+        assert_eq!(truncate_reply_snippet_for_display("short"), "short");
     }
 
     #[test]

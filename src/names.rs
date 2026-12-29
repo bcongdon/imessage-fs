@@ -72,10 +72,7 @@ fn load_address_book(sources_dir: &Path) -> anyhow::Result<HashMap<String, Strin
             continue;
         }
         // Open read-only immutable (the file is live/WAL)
-        let uri = format!(
-            "file:{}?immutable=1",
-            db_path.to_string_lossy()
-        );
+        let uri = format!("file:{}?immutable=1", db_path.to_string_lossy());
         let conn = match Connection::open_with_flags(
             &uri,
             OpenFlags::SQLITE_OPEN_READ_ONLY
@@ -98,16 +95,12 @@ fn load_address_book(sources_dir: &Path) -> anyhow::Result<HashMap<String, Strin
     Ok(map)
 }
 
-fn load_from_conn(
-    conn: &Connection,
-    map: &mut HashMap<String, String>,
-) -> anyhow::Result<()> {
+fn load_from_conn(conn: &Connection, map: &mut HashMap<String, String>) -> anyhow::Result<()> {
     // Build record_pk → name
     let mut names: HashMap<i64, String> = HashMap::new();
     {
-        let mut stmt = conn.prepare(
-            "SELECT Z_PK, ZFIRSTNAME, ZLASTNAME, ZORGANIZATION FROM ZABCDRECORD",
-        )?;
+        let mut stmt =
+            conn.prepare("SELECT Z_PK, ZFIRSTNAME, ZLASTNAME, ZORGANIZATION FROM ZABCDRECORD")?;
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
             let pk: i64 = row.get(0)?;
@@ -123,8 +116,9 @@ fn load_from_conn(
 
     // Phone numbers
     {
-        let mut stmt =
-            conn.prepare("SELECT ZFULLNUMBER, ZOWNER FROM ZABCDPHONENUMBER WHERE ZFULLNUMBER IS NOT NULL")?;
+        let mut stmt = conn.prepare(
+            "SELECT ZFULLNUMBER, ZOWNER FROM ZABCDPHONENUMBER WHERE ZFULLNUMBER IS NOT NULL",
+        )?;
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
             let full: String = row.get(0)?;
@@ -137,8 +131,8 @@ fn load_from_conn(
 
     // Email addresses
     {
-        let mut stmt =
-            conn.prepare("SELECT ZADDRESS, ZOWNER FROM ZABCDEMAILADDRESS WHERE ZADDRESS IS NOT NULL")?;
+        let mut stmt = conn
+            .prepare("SELECT ZADDRESS, ZOWNER FROM ZABCDEMAILADDRESS WHERE ZADDRESS IS NOT NULL")?;
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
             let addr: String = row.get(0)?;
@@ -154,9 +148,7 @@ fn load_from_conn(
 
 fn build_name(first: Option<&str>, last: Option<&str>, org: Option<&str>) -> Option<String> {
     match (first, last) {
-        (Some(f), Some(l)) if !f.is_empty() && !l.is_empty() => {
-            Some(format!("{f} {l}"))
-        }
+        (Some(f), Some(l)) if !f.is_empty() && !l.is_empty() => Some(format!("{f} {l}")),
         (Some(f), _) if !f.is_empty() => Some(f.to_string()),
         (_, Some(l)) if !l.is_empty() => Some(l.to_string()),
         _ => org.filter(|o| !o.is_empty()).map(|o| o.to_string()),

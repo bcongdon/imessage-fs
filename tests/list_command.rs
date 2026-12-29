@@ -3,7 +3,7 @@
 use std::process::Command;
 
 use chrono::{Local, NaiveDate};
-use imessage_database::util::dates::{get_offset, TIMESTAMP_FACTOR};
+use imessage_database::util::dates::{TIMESTAMP_FACTOR, get_offset};
 use rusqlite::Connection;
 
 fn apple_ts(y: i32, mo: u32, d: u32, h: u32, mi: u32) -> i64 {
@@ -89,8 +89,5 @@ fn list_recent_orders_newest_first_and_emits_toml() {
     let pos_group = s
         .find("chat_identifiers = [\"chat999\"]")
         .expect("group snippet");
-    assert!(
-        pos_dm < pos_group,
-        "expected recent-first order, got:\n{s}"
-    );
+    assert!(pos_dm < pos_group, "expected recent-first order, got:\n{s}");
 }

@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::fs;
+use std::time::UNIX_EPOCH;
 
 use chrono::{Local, TimeZone};
 use imessage_fs::{
@@ -33,9 +34,7 @@ fn sample_conversation() -> Conversation {
                 guid: "msg-001".to_string(),
                 timestamp: make_ts(2023, 8, 2, 9, 14),
                 sender: "Sam".to_string(),
-                text: MessageText::Text(
-                    "Can you review the draft spreadsheet by 3pm?".to_string(),
-                ),
+                text: MessageText::Text("Can you review the draft spreadsheet by 3pm?".to_string()),
                 reply_to_guid: None,
                 reactions: vec![],
                 image_attachment_count: 0,
@@ -110,6 +109,72 @@ fn exports_monthly_files() {
     assert!(aug.exists(), "expected 2023-08.md");
     assert!(sep.exists(), "expected 2023-09.md");
 
+    // Stat before reading file contents — on macOS a read can refresh atime.
+    let aug_first = make_ts(2023, 8, 2, 9, 14);
+    let aug_last = make_ts(2023, 8, 2, 18, 55);
+    let aug_meta = fs::metadata(&aug).unwrap();
+    assert_eq!(
+        aug_meta
+            .modified()
+            .unwrap()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs(),
+        aug_last.timestamp() as u64,
+    );
+    assert_eq!(
+        aug_meta
+            .accessed()
+            .unwrap()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs(),
+        aug_first.timestamp() as u64,
+    );
+
+    let sep_meta = fs::metadata(&sep).unwrap();
+    let sep_only = make_ts(2023, 9, 1, 10, 0);
+    assert_eq!(
+        sep_meta
+            .modified()
+            .unwrap()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs(),
+        sep_only.timestamp() as u64,
+    );
+    assert_eq!(
+        sep_meta
+            .accessed()
+            .unwrap()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs(),
+        sep_only.timestamp() as u64,
+    );
+
+    let readme_meta = fs::metadata(output.join("README.md")).unwrap();
+    let all_first = aug_first;
+    let all_last = sep_only;
+    assert_eq!(
+        readme_meta
+            .modified()
+            .unwrap()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs(),
+        all_last.timestamp() as u64,
+    );
+    assert_eq!(
+        readme_meta
+            .accessed()
+            .unwrap()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs(),
+        all_first.timestamp() as u64,
+    );
+
     let aug_content = fs::read_to_string(&aug).unwrap();
 
     // Frontmatter
@@ -123,9 +188,7 @@ fn exports_monthly_files() {
     assert!(aug_content.contains("## 2023-08-02"));
 
     // Basic message
-    assert!(
-        aug_content.contains("Sam: Can you review the draft spreadsheet by 3pm?")
-    );
+    assert!(aug_content.contains("Sam: Can you review the draft spreadsheet by 3pm?"));
 
     // Reaction (tapback) on the line below the message, like reply previews
     assert!(aug_content.contains("↳ react: Sam 👍"));
@@ -192,11 +255,8 @@ fn group_conversation_kind_in_frontmatter() {
     conv.kind = ConversationKind::Group;
 
     let exporter = Exporter::new(output.clone());
-    exporter
-        .export(&[conv], &HashMap::new())
-        .unwrap();
+    exporter.export(&[conv], &HashMap::new()).unwrap();
 
-    let content =
-        fs::read_to_string(output.join("conversations/book-club/2023-08.md")).unwrap();
+    let content = fs::read_to_string(output.join("conversations/book-club/2023-08.md")).unwrap();
     assert!(content.contains("kind: group"));
 }

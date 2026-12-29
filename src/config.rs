@@ -61,11 +61,7 @@ impl Config {
             // include an allowlisted contact must not be absorbed into that DM spec.
             if is_direct && !spec.handles.is_empty() {
                 for handle in participant_handles {
-                    if spec
-                        .handles
-                        .iter()
-                        .any(|h| handles_match(h, handle))
-                    {
+                    if spec.handles.iter().any(|h| handles_match(h, handle)) {
                         return Some(spec);
                     }
                 }
@@ -73,9 +69,11 @@ impl Config {
             // Identifier / display_name match (group chats)
             if !spec.chat_identifiers.is_empty() {
                 let dn = display_name.unwrap_or("");
-                if spec.chat_identifiers.iter().any(|id| {
-                    id == chat_identifier || (!dn.is_empty() && id == dn)
-                }) {
+                if spec
+                    .chat_identifiers
+                    .iter()
+                    .any(|id| id == chat_identifier || (!dn.is_empty() && id == dn))
+                {
                     return Some(spec);
                 }
             }
@@ -113,9 +111,5 @@ fn digits_only(s: &str) -> String {
 }
 
 fn last_n(s: &str, n: usize) -> &str {
-    if s.len() <= n {
-        s
-    } else {
-        &s[s.len() - n..]
-    }
+    if s.len() <= n { s } else { &s[s.len() - n..] }
 }

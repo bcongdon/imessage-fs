@@ -5,6 +5,7 @@ use anyhow::{Context, Result};
 use chrono::NaiveDate;
 use imessage_database::{
     error::table::TableError,
+    message_types::variants::{Tapback, TapbackAction, Variant},
     tables::{
         attachment::{Attachment, MediaType},
         chat::Chat,
@@ -13,18 +14,12 @@ use imessage_database::{
         messages::Message,
         table::{Cacheable, Table, get_connection},
     },
-    message_types::variants::{TapbackAction, Tapback, Variant},
-    util::{
-        dates::get_offset,
-        dirs::default_db_path,
-    },
+    util::{dates::get_offset, dirs::default_db_path},
 };
 
 use crate::{
     config::{Config, ConversationSpec},
-    model::{
-        Conversation, ConversationKind, MessageText, Participant, Reaction, RenderedMessage,
-    },
+    model::{Conversation, ConversationKind, MessageText, Participant, Reaction, RenderedMessage},
     names::NameResolver,
 };
 
@@ -57,8 +52,8 @@ impl Store {
             Handle::cache(&db).context("failed to cache handles")?;
         let chat_handle_map: HashMap<i32, BTreeSet<i32>> =
             ChatToHandle::cache(&db).context("failed to cache chat→handle")?;
-        let chat_map: HashMap<i32, Chat> =
-            Chat::cache(&db).context("failed to cache chats")?;
+        let chat_map: HashMap<i32, Chat> = Chat::cache(&db).context("failed to cache chats")?;
+        let chat_styles = load_chat_styles(&db);
 
         // Determine which chats are allowlisted and build ConversationSpec index
         // chat_id -> (spec, participant handles, conversation name, kind, service)
@@ -84,7 +79,12 @@ impl Store {
                 .filter_map(|hid| handle_map.get(hid).cloned())
                 .collect();
 
-            let is_direct = !chat.chat_identifier.starts_with("chat");
+            let is_direct = is_direct_chat(
+                *chat_id,
+                &chat.chat_identifier,
+                &participant_handles,
+                &chat_styles,
+            );
             let spec = config.match_chat(
                 &chat.chat_identifier,
                 chat.display_name(),
@@ -93,27 +93,27 @@ impl Store {
             );
 
             if let Some(spec) = spec {
-                let kind = if chat.chat_identifier.starts_with("chat") {
-                    ConversationKind::Group
-                } else {
+                let kind = if is_direct {
                     ConversationKind::Direct
+                } else {
+                    ConversationKind::Group
                 };
                 let service = chat
                     .service_name
                     .clone()
                     .unwrap_or_else(|| "iMessage".to_string());
-                let conv_name = spec
-                    .name
-                    .clone()
-                    .unwrap_or_else(|| {
-                        // For DMs, resolve the first non-"me" participant
-                        participant_handles
-                            .iter()
-                            .find(|h| *h != "Me")
-                            .map(|h| names.resolve(h))
-                            .unwrap_or_else(|| chat.name().to_string())
-                    });
-                allowed.insert(*chat_id, (spec, participant_handles, conv_name, kind, service));
+                let conv_name = spec.name.clone().unwrap_or_else(|| {
+                    // For DMs, resolve the first non-"me" participant
+                    participant_handles
+                        .iter()
+                        .find(|h| *h != "Me")
+                        .map(|h| names.resolve(h))
+                        .unwrap_or_else(|| chat.name().to_string())
+                });
+                allowed.insert(
+                    *chat_id,
+                    (spec, participant_handles, conv_name, kind, service),
+                );
             }
         }
 
@@ -185,10 +185,11 @@ impl Store {
                         let emoji = tapback_emoji(tapback);
                         match action {
                             TapbackAction::Added => {
-                                tapbacks
-                                    .entry(target_guid)
-                                    .or_default()
-                                    .push((sender_handle, emoji, TapbackAction::Added));
+                                tapbacks.entry(target_guid).or_default().push((
+                                    sender_handle,
+                                    emoji,
+                                    TapbackAction::Added,
+                                ));
                             }
                             TapbackAction::Removed => {
                                 // Remove any existing tapback from same reactor
@@ -252,10 +253,7 @@ impl Store {
             msgs.sort_by_key(|m| m.timestamp);
 
             // Build participants list
-            let me_name = config
-                .me
-                .clone()
-                .unwrap_or_else(|| "Me".to_string());
+            let me_name = config.me.clone().unwrap_or_else(|| "Me".to_string());
 
             let mut participants: Vec<Participant> = participant_handles
                 .iter()
@@ -297,9 +295,7 @@ impl Store {
                         .get(&raw.guid)
                         .map(|v| {
                             v.iter()
-                                .filter(|(_, _, action)| {
-                                    matches!(action, TapbackAction::Added)
-                                })
+                                .filter(|(_, _, action)| matches!(action, TapbackAction::Added))
                                 .map(|(reactor_handle, emoji, _)| Reaction {
                                     reactor: if reactor_handle == "me" {
                                         me_name.clone()
@@ -342,6 +338,39 @@ impl Store {
 
         Ok((conversations, guid_text))
     }
+}
+
+/// Load `chat.ROWID -> chat.style` from `chat.db` (45 = 1:1 DM, 43 = group).
+/// Returns an empty map if the `style` column is absent (e.g. minimal test schemas).
+pub(crate) fn load_chat_styles(db: &rusqlite::Connection) -> HashMap<i32, i32> {
+    let mut styles = HashMap::new();
+    let Ok(mut stmt) = db.prepare("SELECT ROWID, style FROM chat WHERE style IS NOT NULL") else {
+        return styles;
+    };
+    let Ok(rows) = stmt.query_map([], |row| Ok((row.get::<_, i32>(0)?, row.get::<_, i32>(1)?)))
+    else {
+        return styles;
+    };
+    for row in rows.flatten() {
+        styles.insert(row.0, row.1);
+    }
+    styles
+}
+
+/// True when a chat is a 1:1 DM. Uses Apple's `chat.style` (45 = DM, 43 = group) when available,
+/// falling back to identifier prefix + single participant for synthetic DBs. Newer macOS/iOS
+/// group chats use 32-char hex GUIDs rather than `chat…`, so prefix matching alone misclassifies
+/// them as DMs and can overwrite a contact's real 1:1 export.
+pub(crate) fn is_direct_chat(
+    chat_id: i32,
+    chat_identifier: &str,
+    participant_handles: &[String],
+    chat_styles: &HashMap<i32, i32>,
+) -> bool {
+    if let Some(&style) = chat_styles.get(&chat_id) {
+        return style == 45;
+    }
+    !chat_identifier.starts_with("chat") && participant_handles.len() <= 1
 }
 
 /// Classify attachments by MIME (`image/*` vs everything else). Used only for export hints.
@@ -394,4 +423,3 @@ fn tapback_emoji(tapback: &Tapback<'_>) -> String {
         Tapback::Sticker => "[sticker]".to_string(),
     }
 }
-

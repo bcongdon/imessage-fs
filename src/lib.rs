@@ -1,6 +1,7 @@
 pub mod cli;
 pub mod config;
 pub mod export;
+pub(crate) mod file_times;
 pub mod list;
 pub mod model;
 pub mod names;
